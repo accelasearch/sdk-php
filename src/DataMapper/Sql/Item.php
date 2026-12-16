@@ -42,11 +42,16 @@ class Item implements ItemMapperInterface {
         $this->initializeImageLabelLookup();
     }
 
-    public static function fromConnection(Connection $connection): self {
+    /**
+     * @param callable|null $on_cycle called with the identifiers of a cycle
+     *        among products and their children, whose last link is ignored
+     *        (see ItemReader)
+     */
+    public static function fromConnection(Connection $connection, ?callable $on_cycle = null): self {
         return new Item(
             $connection,
             ImageLabel::fromConnection($connection),
-            ItemReader::fromConnection($connection),
+            ItemReader::fromConnection($connection, $on_cycle),
             new ItemGetTypeVisitor(),
             new ItemIsProductVisitor(),
             new ItemGetChildrenVisitor(),

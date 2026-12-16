@@ -26,13 +26,21 @@ class ItemReader {
     private $category_lookup;
     private $warehouse_lookup;
     private $group_lookup;
+    private $on_cycle;
+    private $open_identifiers;
 
+    /**
+     * @param callable|null $on_cycle called with the identifiers from the
+     *        item being read to the repeated one (e.g. [1, 2, 1]) when a
+     *        link to a child is ignored because it would never end
+     */
     public function __construct(
         Connection $connection,
         Productfactory $product_factory,
         Category $category_mapper,
         Warehouse $warehouse_mapper,
-        CustomerGroup $group_mapper
+        CustomerGroup $group_mapper,
+        ?callable $on_cycle = null
     ) {
         $this->connection = $connection;
         $this->product_factory = $product_factory;
@@ -42,15 +50,18 @@ class ItemReader {
         $this->category_lookup = [];
         $this->warehouse_lookup = [];
         $this->group_lookup = [];
+        $this->on_cycle = $on_cycle;
+        $this->open_identifiers = [];
     }
 
-    public static function fromConnection(Connection $connection): self {
+    public static function fromConnection(Connection $connection, ?callable $on_cycle = null): self {
         return new ItemReader(
             $connection,
             new ProductFactory(),
             Category::fromConnection($connection),
             Warehouse::fromConnection($connection),
-            CustomerGroup::fromConnection($connection)
+            CustomerGroup::fromConnection($connection),
+            $on_cycle
         );
     }
 
@@ -157,10 +168,28 @@ class ItemReader {
         $sth = $this->connection->getDbh()->prepare($query);
         $sth->execute([':identifier' => $identifier]);
         $children = [];
-        while ($row = $sth->fetch()) {
-            $children[] = $this->read($row['productid']);
+        // An item among its own descendants would be read forever: the link
+        // that closes the cycle is ignored, the other children are kept
+        $this->open_identifiers[$identifier] = true;
+        try {
+            while ($row = $sth->fetch()) {
+                $child_identifier = (int) $row['productid'];
+                if (isset($this->open_identifiers[$child_identifier])) {
+                    $this->notifyCycle($child_identifier);
+                    continue;
+                }
+                $children[] = $this->read($child_identifier);
+            }
+        } finally {
+            unset($this->open_identifiers[$identifier]);
         }
         return $children;
+    }
+
+    private function notifyCycle(int $child_identifier): void {
+        if ($this->on_cycle !== null) {
+            ($this->on_cycle)(array_merge(array_keys($this->open_identifiers), [$child_identifier]));
+        }
     }
 
     private function buildProduct(ProductInterface $item): self {
